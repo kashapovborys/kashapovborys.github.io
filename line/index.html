@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Line. Borys Kashapov</title>
+<meta name="author" content="Borys Kashapov">
+<meta property="og:title" content="Line">
+<meta property="og:description" content="Borys Kashapov">
+<meta name="theme-color" content="#f4f2ec">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#f4f2ec}canvas{display:block;touch-action:none;width:100vw;height:100vh;height:100dvh}
+html,body{touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#name{position:fixed;left:calc(28px + env(safe-area-inset-left));bottom:calc(28px + env(safe-area-inset-bottom));font:600 16px/1 sans-serif;color:#161616;pointer-events:none}</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="name">Borys Kashapov</div>
+<script>
+// ==== що можна крутити ====
+const A = 10, B = 22;  // кожна 10-та нота - один звук, кожна 22-га - інший; на 110-й вони збігаються
+const JUMP = 260;      // висота стрибка
+const SOFT = 22;       // пружність лінії: менше = прогин глибший
+const CALM = 5;        // як швидко лінія заспокоюється
+const CROWD = 60;      // більше людей не буває
+const SMALL = .62;     // зріст кожного, коли натовп повний; зріст завжди один на всіх
+const DEEP = 130;      // з якої глибини лінія починає гарчати
+const SLIP = .4, EDGE = 390;   // на такій крутизні біля краю підсковзуються
+const BPM = 96, VOLUME = .5;
+const INK = '#161616', PAPER = '#f4f2ec', WEIGHT = 5;
+
+// ==== лінія: натягнута струна, кінці закріплені, y вниз ====
+const L = 1000, N = 201, DX = L/(N-1), G = 1800, DT = 1/2400;
+const T = SOFT*L/4, C = 5000, MU = T/(C*C), KC = 4000;
+const u = new Float64Array(N), v = new Float64Array(N), load = new Float64Array(N);
+const clamp=(a,lo,hi)=>Math.max(lo,Math.min(hi,a)), mix=(a,b,e)=>a+(b-a)*e, ease=(a,b,r,dt)=>a+(b-a)*(1-Math.exp(-r*dt));
+
+// ==== люди: усі однакові ====
+let men = [], fallen = [], born = 0;
+function grip(x_){                       // куди саме тиснуть ноги
+  const mid=(x_+L/2)/DX, i0=Math.max(1,Math.round(mid)-9), i1=Math.min(N-2,Math.round(mid)+9), w=[];
+  let sum=0; for (let i=i0;i<=i1;i++){ const d=(i-mid)*DX/14; w.push(Math.exp(-d*d/2)); sum+=w[w.length-1]; }
+  return {i0,w:w.map(k=>k/sum)};
+}
+const person=x_=>({x:x_,...grip(x_),y:-JUMP,vx:0,vy:0,s:1,m:1,jump:JUMP*(.92+.16*((born*.618)%1)),gain:.42,force:0,level:0,crouch:0,arm:.95,tuck:1,down:false,fly:1,
+  id:born++, count:0});                  // count - скільки разів торкнувся лінії
+men.push(person(0));
+
+let pull=null;                           // рука глядача на струні
+const node=x_=>clamp(Math.round((x_+L/2)/DX),8,N-9);
+function step(){
+  load.fill(0);
+  for (const p of men){
+    let under=0; const w=p.w; for (let k=0;k<w.length;k++) under+=w[k]*u[p.i0+k];
+    p.level+=(under-p.level)*DT/1.5;
+    p.force=Math.max(0,(p.y-under)*KC*Math.sqrt(p.m));
+    if (p.force) for (let k=0;k<w.length;k++) load[p.i0+k]+=p.force*w[k];
+  }
+  for (let i=1;i<N-1;i++) v[i]+=DT*((T*(u[i-1]-2*u[i]+u[i+1])/(DX*DX)+load[i]/DX)/MU-CALM*v[i]);
+  for (let i=1;i<N-1;i++) u[i]+=v[i]*DT;
+  if (pull){ pull.y+=(pull.to-pull.y)*20*DT; pull.x+=(pull.tx-pull.x)*20*DT; const i=node(pull.x); u[i]=pull.y; v[i]=0; }
+  for (const p of men){
+    const before=p.vy;
+    p.vy+=DT*(G-p.force/p.m*(p.vy<0?1+p.gain:1));
+    p.vy=Math.max(p.vy,-1.08*Math.sqrt(2*G*p.jump));
+    p.y+=p.vy*DT;
+    if (before<0&&p.vy>=0) p.gain=clamp(p.gain+.12*(p.jump+p.y-p.level)/p.jump,-.6,6);
+  }
+}
+function pose(p,dt){
+  const air=p.force===0;
+  p.crouch=ease(p.crouch,Math.min(1,p.force/p.m/6500),22,dt);
+  p.tuck=ease(p.tuck,air?Math.max(0,1-Math.abs(p.vy)/700):0,14,dt);
+  p.arm=ease(p.arm,air?(p.vy<0?.92:.68):.22,9,dt);
+}
+function move(p,dt){
+  if (p.force===0){                      // у повітрі: зносить трохи навмання і вбік від сусідів
+    if (p.down){
+      p.down=false; let push=(Math.random()*2-1)*40;
+      for (const o of men) if (o!==p){ const d=p.x-o.x; if (Math.abs(d)<60) push+=(Math.sign(d)||(p.id>o.id?1:-1))*(60-Math.abs(d))*.35; }
+      p.vx=clamp(push,-70,70); if (men.length===1&&p.x*p.vx>0) p.vx*=-1;
+    }
+    p.fly+=dt; p.x=clamp(p.x+p.vx*dt,-490,490); Object.assign(p,grip(p.x)); return;
+  }
+  if (!p.down) touch(p);
+  p.down=true;
+  const i=clamp(Math.round((p.x+L/2)/DX),3,N-4), slope=Math.abs(u[i+3]-u[i-3])/(6*DX);
+  if (men.length>1&&Math.abs(p.x)>EDGE&&(slope>SLIP||Math.abs(p.x)>470)){      // підсковзнувся на краю
+    const side=Math.sign(p.x);
+    p.vy=-Math.sqrt(2*G*(Math.max(0,p.y)+80)); p.vx=side*(L/2-Math.abs(p.x)+60)/(-p.vy/G+.2);
+    p.spin=-side*6; p.r=0; p.t=0; men.splice(men.indexOf(p),1); fallen.push(p);
+  }
+}
+function drop(p,dt){ if (p.wait>0){ p.wait-=dt; p.y=Math.min(p.y,u[node(p.x)]); return; } p.vy+=G*dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.r+=p.spin*dt; p.t+=dt; p.arm=.6+.3*Math.sin(p.t*18); p.crouch=ease(p.crouch,0,10,dt); }
+const floor_=()=>H/2/S-45;               // найнижча видима точка
+const atBottom=()=>pull&&pull.to>floor_()*.85;
+function letGo(){                        // відпустив струну
+  const p=pull, all=atBottom(); pull=null; if (Math.abs(p.y)<15&&!all) return;
+  if (sounding()) twang(p,all);
+  if (p.y<-60) flip=-flip;               // тягнув угору - мелодія перевертається
+  if (all) renew(p.x);
+}
+function renew(x_){                      // з самого низу: всі вилітають, лишається один, і все починається з нуля
+  const one=men.reduce((a,b)=>b.id<a.id?b:a);
+  for (const p of men) if (p!==one){ const side=Math.sign(p.x-x_)||(Math.random()<.5?-1:1);
+    p.wait=Math.abs(p.x-x_)/2600; p.vx=side*(350+Math.random()*650); p.vy=-1300-Math.random()*900; p.spin=side*(3+Math.random()*9); p.r=0; p.t=0; fallen.push(p); }
+  men=[one]; Object.assign(one,{id:0,count:0,gain:.42,jump:JUMP*.92}); born=1; total=0; dips=0; key=45; flip=1; ghosts=[]; notes=[]; best_=1;
+  memory=log.slice(-22).reverse(); log=[];
+}
+function divide(p){                      // один стає двома
+  if (men.length>=CROWD) return;
+  const q=person(p.x); for (const k of ['y','vy','level','s','m','gain','crouch','arm','tuck','force']) q[k]=p[k];
+  men.push(q); if (men.length>best_){ best_=men.length; if (FIB.includes(best_)) golden=true; }
+  const side=p.x>0?-1:1; p.vx=-side*110; q.vx=side*110; p.down=q.down=p.force>0;
+  ghosts.push({n:p.count*8, every:3+(born%5)*2, left:40}); if (ghosts.length>6) ghosts.shift();
+}
+
+// ==== МАТЕМАТИЧНА МЕЛОДІЯ ====
+// Нескінченний ряд Пера Ньорґора: a(0)=0, a(2n)=-a(n), a(2n+1)=a(n)+1   (oeis.org/A004718)
+// Усі люди читають той самий ряд, кожен своїм кроком: 1, 4, 2, 8. Крок 4 дає ту саму мелодію повільніше,
+// кроки 2 і 8 - ту саму, але перевернуту. Тож натовп завжди грає канон із самим собою.
+function series(n){ let sign=1, sum=0; while (n>0){ if (n&1) sum+=sign; else sign=-sign; n=Math.floor(n/2); } return sum; }
+const STRIDE=[1,4,2,8], REACH=[0,-1,1,0];                      // крок і октава
+const SCALE=[0,2,3,5,7,9,10], ROOT=[0,3,5,6,2,4,1];            // дорійський лад; кількість людей вибирає щабель
+let total=0, key=45, ghosts=[], notes=[];
+const base=()=>ROOT[(Math.max(1,men.length)-1)%7];
+const tune=d=>key+12*Math.floor(d/7)+SCALE[((d%7)+7)%7];       // щабель ладу -> нота
+// ==== НЕВИДИМЕ ====
+// 1. Натягнув струну вгору й відпустив - мелодія йде дзеркально; ще раз - повертається.
+// 2. Відпустив рівно на половині, третині, чверті чи п'ятій частині - флажолет, як на справжній струні.
+// 3. Людей стало 3, 5, 8, 13, 21, 34, 55 (Фібоначчі) - тихе сходження з таких самих кроків.
+// 4. Після оновлення пам'ять: останні 22 ноти тих, хто вилетів, тихо йдуть задом наперед.
+// 5. 22 секунди ніхто нічого не чіпає - струна починає грати сама, тактами по 3, 5 і 8. Доторкнувся - замовкла.
+const FIB=[3,5,8,13,21,34,55], IDLE=22;
+let flip=1, memory=[], log=[], golden=false, best_=1, idle=0, clock=0;
+const sounding=()=>ac&&(ac.state==='running'||touch.test);
+function wake(){ idle=0; ghosts=ghosts.filter(g=>!g.alone); }
+function twang(p,all){
+  const t=clock+.03, pos=(node(p.x)*DX)/L, power=clamp(Math.abs(p.y)/floor_(),0,1);
+  let over_=0; for (const k of [2,3,4,5]) for (let j=1;j<k;j++) if (!over_&&Math.abs(pos-j/k)<.012) over_=k;
+  if (over_) bell(t,tune(base())+12+Math.round(12*Math.log2(over_)),.1+.08*power,(pos-.5)*1.4);
+  const d=base()+7+Math.round((pos-.5)*14); pluck(t,tune(d),.35+.5*power,.8+1.6*power,0,.55);
+  if (all) for (let k=0;k<Math.min(16,men.length-1);k++) pluck(t+.08+k*STEP/2,tune(base()+7+k+series(k)),.26*(1-k/22),.7,((k*.618)%1-.5)*1.5,.4,true);
+}
+function hidden(t){
+  if (golden){ golden=false; FIB.slice(0,FIB.indexOf(best_)+1).forEach((d,k)=>pluck(t+k*STEP,tune(base()+7+d%15),.17,1.5,(k%2-.5)*.8,.3,true)); }
+  if (memory.length&&beat%4===2) pluck(t,memory.shift(),.13,1.6,.5*Math.sin(memory.length),.16,true);
+  if (idle>IDLE&&!ghosts.some(g=>g.alone)) [3,5,8].forEach((e,k)=>ghosts.push({n:k*16,every:e,left:24,alone:true}));
+}
+function touch(p){                       // дотик: наступний член ряду
+  if (p.fly<.2) return; p.fly=0;         // дрібне тремтіння - не стрибок
+  const a=flip*series(p.count*STRIDE[p.id%4]); p.count++;
+  if (!ac||ac.state!=='running') if (!touch.test) return;
+  notes.push({d:base()+a+7*(1+REACH[p.id%4]),hit:clamp(Math.abs(p.vy)/900,.15,1),x:p.x});
+}
+
+// ==== звук ====
+const STEP=60/BPM/4, hz=m=>440*Math.pow(2,(m-69)/12);
+let ac=null, bus={}, noise=null, muted=false, beat=0, next=0, was=0, mean=0;
+function build(){
+  const gain=(g_,...to)=>{ const g=ac.createGain(); g.gain.value=g_; to.forEach(t=>g.connect(t)); return g; };
+  const filt=(type,f,q,...to)=>{ const b=ac.createBiquadFilter(); b.type=type; b.frequency.value=f; b.Q.value=q; to.forEach(t=>b.connect(t)); return b; };
+  const lfo=(rate,amount,...ps)=>{ const o=ac.createOscillator(), g=ac.createGain(); o.frequency.value=rate; g.gain.value=amount; o.connect(g); ps.forEach(p=>g.connect(p)); o.start(); };
+  noise=ac.createBuffer(1,ac.sampleRate,ac.sampleRate); const nd=noise.getChannelData(0); for (let i=0;i<nd.length;i++) nd[i]=Math.random()*2-1;
+  bus.out=gain(0,ac.destination);
+  const comp=ac.createDynamicsCompressor(); comp.threshold.value=-14; comp.ratio.value=3; comp.release.value=.25; comp.connect(filt('highpass',75,.6,bus.out));
+  const soft=filt('lowpass',5200,.3,comp); bus.dry=gain(1,soft);
+  const ir=ac.createBuffer(2,ac.sampleRate*2.6,ac.sampleRate);
+  for (let c=0;c<2;c++){ const d=ir.getChannelData(c); let z=0; for (let i=0;i<d.length;i++){ z+=(Math.random()*2-1-z)*.22; d[i]=z*Math.pow(1-i/d.length,3); } }
+  const rev=ac.createConvolver(); rev.buffer=ir; rev.connect(gain(.5,soft)); bus.rev=gain(1,rev);
+  const dl=ac.createDelay(2); dl.delayTime.value=STEP*3; lfo(.3,.0015,dl.delayTime);
+  const fb=gain(.38), dark=filt('lowpass',2000,.2,fb); dl.connect(dark); fb.connect(dl); dark.connect(gain(.55,soft,bus.rev)); bus.echo=gain(1,dl);
+  // гітара: лампа, колонка, вау, фейзер. Гейн - від людей і глибини
+  const mix_=gain(.8,bus.dry,bus.rev,gain(.35,bus.echo)); let n=mix_; const aps=[];
+  for (let i=0;i<4;i++){ const a=filt('allpass',400+i*320,.6,n); aps.push(a); n=a; } lfo(.17,220,...aps.map(a=>a.frequency));
+  const swirl=gain(1,mix_,n); bus.wah=filt('bandpass',700,1.2,gain(1.1,swirl)); bus.post=gain(.5,gain(.6,swirl),bus.wah);
+  const tube=ac.createWaveShaper(), curve=new Float32Array(2049); for (let i=0;i<2049;i++) curve[i]=Math.tanh((i/1024-1)*6);
+  tube.curve=curve; tube.oversample='4x'; tube.connect(filt('highpass',90,.5,filt('lowpass',3000,.5,bus.post))); bus.guitar=gain(.2,tube);
+  bus.bend=ac.createConstantSource(); bus.bend.offset.value=0; bus.bend.start();
+}
+function string(f,len,ring,bright){      // струна Карплуса-Стронга: щипок бігає по колу й глухне
+  const sr=ac.sampleRate, n=Math.floor(len*sr), P=sr/f-.5, D=Math.floor(P), fr=P-D, c=(1-fr)/(1+fr), keep=Math.pow(10,-3/(f*ring));
+  const d=new Float32Array(D), b=ac.createBuffer(1,n,sr), o=b.getChannelData(0); let z=0,last=0,ax=0,ay=0,top=0,avg=0;
+  for (let i=0;i<D;i++){ z+=(Math.random()*2-1-z)*bright; d[i]=z; }
+  const src=d.slice(), shift=Math.max(1,Math.floor(D*.22)); for (let i=0;i<D;i++){ d[i]=src[i]-src[(i+shift)%D]; avg+=d[i]/D; } for (let i=0;i<D;i++) d[i]-=avg;
+  for (let i=0,j=0;i<n;i++){ const y=d[j]; o[i]=y; top=Math.max(top,Math.abs(y)); const m=(y+last)*.5*keep; last=y; const a=c*(m-ay)+ax; ax=m; ay=a; d[j]=a; if(++j===D) j=0; }
+  const tail=Math.floor(sr*.04); for (let i=0;i<n;i++) o[i]*=(i>n-tail?(n-i)/tail:1)/(top||1); return b;
+}
+function env(t,peak,attack,decay,...to){ const g=ac.createGain(); g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(peak,t+attack); g.gain.setTargetAtTime(0,t+attack,decay/3); to.forEach(z=>g.connect(z)); return g; }
+function pluck(t,m,vol,len,pan,bright=.45,clean=false){
+  const s=ac.createBufferSource(), p=ac.createStereoPanner(), g=ac.createGain(), bend=bus.bend; s.buffer=string(hz(m),len,len*1.8,bright);
+  g.gain.value=vol; s.connect(g); if (clean){ p.pan.value=pan; g.connect(p); p.connect(bus.dry); p.connect(bus.echo); p.connect(bus.rev); } else g.connect(bus.guitar);
+  bend.connect(s.playbackRate); s.start(t); s.onended=()=>bend.disconnect(s.playbackRate);
+}
+function tenth(t){                       // кожна 10-та нота: низька струна, що веде власну повільну мелодію з того ж ряду
+  let m=tune(base()+series(Math.round(total/10))); while (m<43) m+=12; while (m>54) m-=12;
+  pluck(t,m,.5,1.8,-.12,.22,true); pluck(t+.012,m+12,.12,1.1,.15,.5,true);      // струна і її октавний призвук, без гулу внизу
+}
+function bell(t,m,vol,pan){
+  const f=hz(m), p=ac.createStereoPanner(), e=env(t,vol,.003,2.2,p), c=ac.createOscillator(), k=ac.createOscillator(), g=ac.createGain();
+  p.pan.value=pan; p.connect(bus.dry); p.connect(bus.echo); p.connect(bus.rev);
+  c.frequency.value=f; k.frequency.value=f*2.76; g.gain.setValueAtTime(f*1.1,t); g.gain.setTargetAtTime(0,t,.25); k.connect(g); g.connect(c.frequency); c.connect(e); c.start(t); k.start(t); c.stop(t+2.6); k.stop(t+2.6);
+}
+function twentySecond(t){                // кожна 22-га нота: дзвін - член ряду і його дзеркало
+  const a=series(total); let m=tune(base()+a+14), w=tune(base()-a+14); if (w===m) w=tune(base()+a+18);
+  bell(t,m+12,.1,-.4); bell(t+STEP*2,w+12,.08,.4);
+}
+function both(t){                        // 110-та: обидва разом, акорд, і тональність піднімається на квінту
+  key=45+((key-45+7)%12)-(((key-45+7)%12)>6?12:0); tenth(t); twentySecond(t);
+  [0,2,4,6,9].forEach((d,i)=>pluck(t+i*.035,tune(base()+d+7),.35,2.4,(i-2)*.3,.4,true));
+}
+let top_=0, falling=false, dips=0, growl=0, rest=0;
+function sink(d){                        // найнижча точка кожного прогину. Чи озветься вона, вирішує той самий ряд: непарний член - так, парний - ні
+  if (d>top_){ top_=d; falling=true; }
+  else if (falling&&d<top_-12){ falling=false; if (top_>DEEP&&series(dips++)%2!==0) growl=clamp((top_-DEEP)/(300-DEEP),.1,1); top_=d; }
+  else if (!falling) top_=Math.min(top_,d);
+}
+function play(t,q){
+  hidden(t);
+  if (growl&&beat>=rest){                // низька гітара крізь лампу: основа, квінта, а на самому дні ще й октава
+    let m=tune(base()); while (m>47) m-=12; while (m<36) m+=12;
+    pluck(t,m,.45+.4*growl,.7+1.3*growl,0,.3); pluck(t+.012,m+7,.3+.3*growl,.6+1.2*growl,0,.3); if (growl>.6) pluck(t+.024,m+12,.35,1.4,0,.4);
+    growl=0; rest=beat+6;
+  }
+  const n=men.length;
+  const seen=new Set(), room=q%4===0?3:q%2===0?2:1;            // чиста фактура: на слабких долях одна нота
+  for (const h of notes.splice(0).sort((a,b)=>b.hit-a.hit)){
+    const m=tune(h.d); if (seen.has(m)||seen.size>=room) continue; seen.add(m);
+    pluck(t+seen.size*.006,m,.3+.4*h.hit,n<4?1.9:.5+h.hit*.9,0);
+    log.push(m); if (log.length>40) log.shift();
+    total++;                             // спільний лічильник нот, що прозвучали
+    if (total%(A*B/2)===0) both(t); else if (total%B===0) twentySecond(t); else if (total%A===0) tenth(t);
+  }
+  for (const g of ghosts) if (beat%g.every===0){               // невидимі: слід кожного поділу ще трохи читає ряд сам
+    pluck(t,tune(base()+series(g.n++)+14),.1,.9,clamp((g.every-7)/6,-.8,.8),.3,true); g.left--; }
+  ghosts=ghosts.filter(g=>g.left>0);
+  if (n>=3){                             // тихий ритм
+    if (q===0||q===8) pluck(t,tune(base())+(tune(base())<45?12:0),.16,.12,0,.12,true);      // приглушена струна замість удару
+    if (q===4||q===12){ const s=ac.createBufferSource(), b=ac.createBiquadFilter(); s.buffer=noise; b.type='bandpass'; b.frequency.value=1500; s.connect(b); b.connect(env(t,.1,.002,.13,bus.dry,bus.rev)); s.start(t,Math.random()*.5,.2); }
+  }
+}
+function tick(now){
+  clock=now;
+  let d=0; for (let i=0;i<N;i++) d=Math.max(d,u[i]); mean+=(d-mean)*.012; sink(d);
+  if (next<now) next=now+.02;
+  while (next<now+.045){ play(next,beat%16); beat++; next+=STEP; }
+  const dip=clamp(d/300,0,1), dirt=clamp(.06+.34*Math.log(men.length||1)/Math.log(CROWD)+.6*Math.pow(dip,1.3),0,1);
+  bus.guitar.gain.setTargetAtTime(.12*Math.exp(dirt*2.9),now,.08); bus.post.gain.setTargetAtTime(.85*Math.exp(-2.3*dirt),now,.08);
+  bus.wah.frequency.setTargetAtTime(450+dip*1300,now,.05);
+  bus.bend.offset.setTargetAtTime(Math.pow(2,clamp((d-mean)/300,-.2,.5)/12)-1,now,.04);
+}
+const level=()=>{ if (ac) bus.out.gain.setTargetAtTime(muted?0:VOLUME,ac.currentTime,muted?.05:.4); };
+function soundOn(){ if (ac){ if (ac.state!=='running') ac.resume(); return; } try { navigator.audioSession.type='playback'; } catch(e){}      // iPad: звук і в тихому режимі
+  ac=new (window.AudioContext||window.webkitAudioContext)(); build(); level(); }
+document.addEventListener('visibilitychange',()=>{ if (ac) document.hidden?ac.suspend():ac.resume(); });
+
+// ==== малюнок ====
+const cv=document.getElementById('c'), x=cv.getContext('2d');
+let S=1, W=0, H=0;
+function size(){ const d=Math.min(2,devicePixelRatio||1); W=cv.clientWidth; H=cv.clientHeight; cv.width=W*d; cv.height=H*d; x.setTransform(d,0,0,d,0,0); S=Math.min(W/1100,H/760); }
+addEventListener('resize',size); size();
+function limb(ax,ay,bx,by,len,side){
+  const dx=bx-ax, dy=by-ay, d=Math.min(Math.hypot(dx,dy),len*2-.01)||1, h=Math.sqrt(len*len-d*d/4);
+  x.moveTo(ax,ay); x.lineTo((ax+bx)/2-dy/d*h*side,(ay+by)/2+dx/d*h*side); x.lineTo(bx,by);
+}
+function figure(p){                      // одна лінія однієї товщини; голова - логотип +'+
+  const hip=-50+p.crouch*24, neck=hip-32+p.crouch*4, sh=neck+8, fy=-p.tuck*14, fx=9+p.tuck*3, a=(p.arm-.5)*Math.PI, hy=neck-20, w=WEIGHT/Math.sqrt(p.s);
+  x.save(); x.translate(p.x,p.y-WEIGHT); if (p.r){ x.translate(0,-45*p.s); x.rotate(p.r); x.translate(0,45*p.s); } x.scale(p.s,p.s);
+  x.lineWidth=w; x.beginPath();
+  limb(0,hip,-fx,fy,26,1); limb(0,hip,fx,fy,26,-1); x.moveTo(0,hip); x.lineTo(0,neck);
+  for (const s of [-1,1]){ x.moveTo(0,sh); x.quadraticCurveTo(s*18,sh-Math.sin(a)*2+3,s*(27+Math.cos(a)*7),sh-Math.sin(a)*21); }
+  x.stroke(); x.lineWidth=w*1.4; x.lineCap='butt'; x.beginPath();      // логотип жирніший за тіло, з рівними кінцями
+  for (const s of [-1,1]){ x.moveTo(s*14-9,hy); x.lineTo(s*14+9,hy); x.moveTo(s*14,hy-9); x.lineTo(s*14,hy+9); }
+  x.stroke(); x.beginPath(); x.moveTo(-3,hy-13); x.lineTo(3,hy-13); x.lineTo(2.6,hy-8); x.lineTo(-1.6,hy-3); x.lineTo(-.4,hy-8); x.lineTo(-3,hy-8); x.fill(); x.restore();
+}
+function draw(){
+  x.fillStyle=PAPER; x.fillRect(0,0,W,H);
+  x.save(); x.translate(W/2,H/2+30*S); x.scale(S,S);
+  x.strokeStyle=x.fillStyle=INK; x.lineWidth=WEIGHT; x.lineCap=x.lineJoin='round';
+  x.beginPath(); for (let i=0;i<N;i++) x.lineTo(i*DX-L/2,u[i]); x.stroke();
+  men.forEach(figure); fallen.forEach(figure); x.restore();
+  x.globalAlpha=muted||!ac?.35:1; x.fillStyle=INK; x.font='700 34px sans-serif'; x.textAlign='right'; x.fillText(atBottom()?1:men.length,W-28,H-28); x.globalAlpha=1;
+  cv.style.cursor=pull?'grabbing':onNumber(mouse)?'pointer':onLine()?'grab':over()?'pointer':'default';
+}
+
+// ==== дотик глядача: на людину - ділиться; на цифру - тиша або звук ====
+const mouse={x:-1e4,y:-1e4,cx:-1,cy:-1};
+const at=e=>{ mouse.cx=e.clientX; mouse.cy=e.clientY; mouse.x=(e.clientX-W/2)/S; mouse.y=(e.clientY-H/2-30*S)/S; };
+const onNumber=m=>m.cx>W-90&&m.cy>H-80;
+function over(){ let best=null, d0=1e9; for (const p of men){ const dx=Math.abs(mouse.x-p.x)/p.s, dy=Math.abs(mouse.y-(p.y-55*p.s))/p.s, d=Math.hypot(dx,dy); if (dx<50&&dy<80&&d<d0){ d0=d; best=p; } } return best; }
+function onLine(){                       // струну беруть там, де вона є; людина поруч важливіша, якщо рука не на самій струні
+  if (Math.abs(mouse.x)>L/2-20) return false; const d=Math.abs(mouse.y-u[node(mouse.x)]); return d<16||(d<60&&!over());
+}
+const drag=()=>{ pull.tx=clamp(mouse.x,-450,450); pull.to=clamp(mouse.y,-floor_()*.8,floor_()); };
+let finger=null;                         // струну тримає один палець, інші не заважають
+addEventListener('gesturestart',e=>e.preventDefault());
+addEventListener('pointermove',e=>{ if (pull&&e.pointerId!==finger) return; at(e); if (pull) drag(); });
+addEventListener('pointerdown',e=>{ if (pull) return; at(e); if (onNumber(mouse)){ if (ac) muted=!muted; soundOn(); level(); return; } soundOn(); wake();
+  if (onLine()){ const x_=clamp(mouse.x,-450,450); finger=e.pointerId; pull={x:x_,tx:x_,y:u[node(x_)],to:0}; drag(); return; }
+  const p=over(); if (p) divide(p); });
+addEventListener('pointercancel',e=>{ if (e.pointerId===finger) pull=null; }); addEventListener('blur',()=>{ pull=null; });
+addEventListener('pointerup',e=>{ soundOn(); if (pull&&e.pointerId===finger) letGo(); });
+
+function advance(t){
+  idle+=t;
+  const n=Math.max(1,men.length), m=Math.pow(n,-.6), tall=1-(1-SMALL)*Math.log(n)/Math.log(CROWD);
+  for (const p of men){ p.m=ease(p.m,m,3,t); p.s=ease(p.s,tall,3,t); }
+  for (let i=Math.round(t/DT);i>0;i--) step();
+  for (const p of [...men]){ pose(p,t); move(p,t); }
+  for (const p of fallen) drop(p,t);
+  fallen=fallen.filter(p=>p.y<3000);
+}
+let last=0, live=true;
+function frame(t){ if (live){ advance(clamp((t-last)/1000,0,.033)); if (ac&&ac.state==='running') tick(ac.currentTime); draw(); } last=t; requestAnimationFrame(frame); }
+requestAnimationFrame(t=>{ last=t; frame(t); });
+</script>
+</body>
+</html>
